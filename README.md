@@ -8,14 +8,15 @@ Replay plays your newest recording, or a short demo when there is none yet.
 - The SO-101 follower arm, or the simulated SO-101 follower.
 - The SO-101 leader arm, or the simulated SO-101 leader. Optional: with it Replay records, without
   it Replay plays back.
+- The SO-100 follower arm, which plays back only: the leader is the SO-101's.
 - The Lynxmotion AL5D arm, which plays back only.
 
 Every move is smooth: the arm never jumps. With the leader, the follower first glides onto it at
 no more than 30 degrees a second, then copies it for 15 s while Replay records, then glides back
 to where the recording began and plays it. Playback follows the recording, but no joint moves
 faster than 45 degrees a second: a quick part of a recording plays slower than you moved it. It
-keeps a little inside the arm's limits. When the playback ends, Replay ends, and the SO-101 folds
-back to rest.
+keeps a little inside the arm's limits. When the playback ends, Replay ends, and the SO-101 or
+SO-100 folds back to rest.
 
 Recordings stay on this Mac, in the app's own data folder, under `recordings/`. Replay keeps the
 20 newest for each arm. Uninstalling Replay keeps them.
@@ -47,6 +48,17 @@ monorobot start replay
 ```
 
 Replace `<port>` and `<leader port>` with the USB ports of your two arms.
+
+On an SO-100 or an AL5D, which play back only, name the arm in a run settings file, such as
+`so100.yaml`, and run `monorobot start replay --binding so100.yaml`:
+
+```
+run:
+  robot_type: hf_so100_follower
+robots:
+  hf_so100_follower:
+    kwargs: {port: <port>}
+```
 
 ## Stop it
 

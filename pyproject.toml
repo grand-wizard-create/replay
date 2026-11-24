@@ -1,6 +1,6 @@
 [project]
 name = "replay"
-version = "0.1.0"
+version = "0.2.0"
 description = "Record a motion with the leader arm, then play it back on the follower."
 requires-python = ">=3.12"
 dependencies = ["monorobot"]
@@ -10,8 +10,8 @@ author = "grand-wizard-create"
 description = "Record a motion with the leader arm, then play it back on the follower."
 license = "Apache-2.0"
 network = false
-whats_new = "First version."
-robots = ["lynxmotion_al5d"]
+whats_new = "Plays back on the SO-100 arm too: its newest recording, or the built-in demo."
+robots = ["hf_so100_follower", "lynxmotion_al5d"]
 filesystem_write = ["app_data"]
 
 [build-system]

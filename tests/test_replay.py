@@ -38,8 +38,8 @@ from conftest import (
     wait_until_still,
 )
 
-VERSION = "0.1.0"
-WHATS_NEW = "First version."
+VERSION = "0.2.0"
+WHATS_NEW = "Plays back on the SO-100 arm too: its newest recording, or the built-in demo."
 RATE_HZ = 60
 FRAMES = 450                                     # 15 s at 30 frames a second
 FOLLOW_DEG_PER_S = 3.0 * RATE_HZ                 # following the leader: at most 3 degrees a tick, a hand in the loop
@@ -150,6 +150,40 @@ def test_the_leader_counts_only_on_the_so101(main, app_data):
     assert app.mode == "play" and app.kind == "al5d"
     assert leader.reads == 0
     assert app.finish_calls
+
+
+def test_the_so100_plays_the_demo_inside_its_own_envelope_and_never_records(main, app_data, caplog):
+    from monorobot.hal.registry import get_adapter_class
+
+    caplog.set_level(logging.INFO, logger="replay")
+    caps = get_adapter_class("hf_so100_follower").CAPABILITIES
+    limits = [(math.degrees(a), math.degrees(b)) for a, b in zip(caps["joint_limits_lo"], caps["joint_limits_hi"])]
+    envelope = main.so100_envelope(limits)
+    assert envelope[0] == (-60.0, 60.0)
+    assert all(lo + 10.0 - 1e-9 <= elo and ehi <= hi - 10.0 + 1e-9 for (lo, hi), (elo, ehi) in zip(limits, envelope))
+    leader = FakeLeader()
+    app, arm = play(main, FakeArm(REST_DEG, gripper=0.0), robot_type="hf_so100_follower", peers={"leader": leader})
+    assert app.kind == "so100" and app.mode == "play" and leader.reads == 0
+    assert [r.getMessage() for r in caplog.records if r.name == "replay"] == ["Playing the demo.", "Done."]
+    assert {method for method, *_ in arm.targets} == {"send_teleop_action"}
+    for joints in arm.sent("play"):
+        assert all(lo - 1e-9 <= v <= hi + 1e-9 for v, (lo, hi) in zip(joints, envelope)), joints
+    prev = list(REST_DEG)
+    for _, joints, _, _ in arm.targets:
+        assert max(abs(a - b) for a, b in zip(prev, joints)) <= 45.0 / RATE_HZ + 1e-9
+        prev = joints
+    assert not app_data.exists()
+
+
+def test_the_so100_plays_its_own_recordings_not_the_so101s(main, app_data, caplog):
+    caplog.set_level(logging.INFO, logger="replay")
+    write_recording(app_data / "recordings", "so101-20261016-101500.jsonl", short_recording(30))
+    app, _ = play(main, FakeArm(MID_DEG), robot_type="hf_so100_follower")
+    assert "Playing the demo." in [r.getMessage() for r in caplog.records]
+    write_recording(app_data / "recordings", "so100-20261016-101600.jsonl", short_recording(30))
+    caplog.clear()
+    play(main, FakeArm(MID_DEG), robot_type="hf_so100_follower")
+    assert "Playing so100-20261016-101600.jsonl." in [r.getMessage() for r in caplog.records]
 
 
 def test_the_simulated_follower_is_an_so101(main, app_data):
@@ -743,7 +777,7 @@ def test_built_manifest(tmp_path):
     assert manifest["name"] == "replay"
     assert manifest["version"] == VERSION
     assert manifest["author"] == {"handle": "grand-wizard-create"}
-    assert manifest["compat"]["robots"] == ["hf_so101_follower", "lynxmotion_al5d"]
+    assert manifest["compat"]["robots"] == ["hf_so101_follower", "hf_so100_follower", "lynxmotion_al5d"]
     assert manifest["also_uses"] == [{"name": "leader", "type": "hf_so101_leader", "required": False}]
     assert manifest["devices"] == {"required": [], "optional": []}
     assert manifest["permissions"]["network"] is False
@@ -751,7 +785,8 @@ def test_built_manifest(tmp_path):
     assert manifest["license"] == "Apache-2.0"
     assert manifest["whats_new"] == WHATS_NEW
     assert manifest["description"] == "Record a motion with the leader arm, then play it back on the follower."
-    assert sorted(names) == [".gitignore", "README.md", "main.py", "manifest.json", "pyproject.toml", "robot.yaml"]
+    assert sorted(names) == [".gitignore", "LICENSE", "NOTICE", "README.md", "main.py", "manifest.json",
+                             "pyproject.toml", "robot.yaml"]
 
 
 def test_the_readme_puts_the_leader_port_in_robot_yaml():

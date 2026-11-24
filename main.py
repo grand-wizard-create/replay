@@ -1,7 +1,8 @@
 """Replay: record a motion with the leader arm, then play it back on the follower.
 
 Runs on the SO-101 follower arm, with the SO-101 leader when it is there (``also_uses``, optional
-in ``robot.yaml``), and on the Lynxmotion AL5D arm.
+in ``robot.yaml``), on the SO-100 follower arm and on the Lynxmotion AL5D arm. The SO-100 and the
+AL5D play back only: the leader is the SO-101's.
 
 With the leader (SO-101 only), Replay records. The follower glides onto the leader, at most 30
 degrees a second on the joint with the farthest to go and for at least 1 s, then copies it for
@@ -10,16 +11,17 @@ degrees a second on the joint with the farthest to go and for at least 1 s, then
 recording back.
 
 Without the leader, it plays the newest recording for this arm, or a built-in 8 s demo when there
-is none. On the SO-101 it glides to the first frame at most 45 degrees a second, then streams the
-frames at their own pace, slowed down along the same path wherever a joint would move faster than
-45 degrees a second: no hand is on the leader while it plays. The AL5D has no streaming call: its
-first move lasts as long as the gap needs at 45 degrees a second (at least 1.5 s), then it gets
-one target every 100 ms, each at most 3 degrees from the one before.
+is none. On the SO-101 and the SO-100 it glides to the first frame at most 45 degrees a second,
+then streams the frames at their own pace, slowed down along the same path wherever a joint would
+move faster than 45 degrees a second: no hand is on the leader while it plays. The AL5D has no
+streaming call: its first move lasts as long as the gap needs at 45 degrees a second (at least
+1.5 s), then it gets one target every 100 ms, each at most 3 degrees from the one before.
 
-Targets stay inside the arm's envelope: on the SO-101, 10 degrees inside its limits with the base
-within 60 degrees either way; on the AL5D, 15 percent inside the limits the arm reports. The work
-runs as phases in ``loop()``, so a Stop lands on any tick. When the playback ends Replay finishes,
-and the SO-101 folds back to rest on its own.
+Targets stay inside the arm's envelope: on the SO-101 and the SO-100, 10 degrees inside its limits
+(the SO-100's as its driver reports them) with the base within 60 degrees either way; on the AL5D,
+15 percent inside the limits the arm reports. The work runs as phases in ``loop()``, so a Stop
+lands on any tick. When the playback ends Replay finishes, and the SO-101 or SO-100 folds back to
+rest on its own.
 
 A recording is JSON lines: a header ``{"schema": "replay/1", "robot_type", "rate_hz", "joints"}``,
 then one ``{"t", "joints_deg", "gripper"}`` per frame. The 20 newest per arm are kept.
@@ -44,9 +46,11 @@ APP_NAME = "replay"
 log = logging.getLogger(APP_NAME)
 
 SO101 = frozenset({"hf_so101_follower", "sim_so101_follower"})
+SO100 = frozenset({"hf_so100_follower"})
 AL5D = frozenset({"lynxmotion_al5d"})
 JOINTS: dict[str, tuple[str, ...]] = {
     "so101": ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"),
+    "so100": ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"),
     "al5d": ("base", "shoulder", "elbow", "wrist"),
 }
 
@@ -84,7 +88,7 @@ SO101_ENVELOPE_DEG: dict[str, tuple[float, float]] = {
 # The demos, about 8 s each: key poses in degrees with the gripper opening (0 closed, 1 open) and
 # the seconds to get there from the pose before, joined by straight glides of at most
 # DEMO_DEG_PER_S on any joint. The AL5D's are slower: one target every 100 ms, 3 degrees at most.
-DEMO_DEG_PER_S: dict[str, float] = {"so101": 45.0, "al5d": 30.0}
+DEMO_DEG_PER_S: dict[str, float] = {"so101": 45.0, "so100": 45.0, "al5d": 30.0}
 DEMOS: dict[str, tuple[tuple[tuple[float, ...], float, float], ...]] = {
     "so101": (
         ((0.0, -40.0, 45.0, -15.0, 0.0), 0.3, 0.0),
@@ -103,9 +107,10 @@ DEMOS: dict[str, tuple[tuple[tuple[float, ...], float, float], ...]] = {
         ((0.0, 90.0, -90.0, 0.0), 1.0, 2.0),
     ),
 }
+DEMOS["so100"] = DEMOS["so101"]        # the same arm, joint for joint
 
 # A recording's file name: <kind>-<YYYYmmdd-HHMMSS>.jsonl, with -2, -3, ... for more in the same second.
-RECORDING_NAME = re.compile(r"(so101|al5d)-(\d{8}-\d{6})(?:-(\d{1,4}))?\.jsonl")
+RECORDING_NAME = re.compile(r"(so101|so100|al5d)-(\d{8}-\d{6})(?:-(\d{1,4}))?\.jsonl")
 
 Frame = tuple[list[float], float]           # (joints in degrees, gripper opening)
 Envelope = list[tuple[float, float]]        # (lowest, highest) per joint, in degrees
@@ -354,6 +359,19 @@ def joint_limits_deg(robot: Any, robot_type: str) -> Envelope:
         caps = get_adapter_class(robot_type).CAPABILITIES
     lo, hi = caps.get("joint_limits_lo") or [], caps.get("joint_limits_hi") or []
     return [(math.degrees(float(a)), math.degrees(float(b))) for a, b in zip(lo, hi)]
+
+
+SO_MARGIN_DEG = 10.0
+SO_PAN_DEG = 60.0
+
+
+def so100_envelope(limits_deg: Envelope) -> Envelope:
+    """10 degrees inside the SO-100's limits, and the base within 60 degrees either way."""
+    if len(limits_deg) < len(JOINTS["so100"]):
+        raise RuntimeError("Replay can't read this arm's joint limits.")
+    out = [(lo + SO_MARGIN_DEG, hi - SO_MARGIN_DEG) for lo, hi in limits_deg[: len(JOINTS["so100"])]]
+    out[0] = (max(out[0][0], -SO_PAN_DEG), min(out[0][1], SO_PAN_DEG))
+    return out
 
 
 def al5d_envelope(limits_deg: Envelope) -> Envelope:
@@ -619,6 +637,9 @@ class Replay(App):
         if robot_type in SO101:
             self.kind = "so101"
             self.envelope = [SO101_ENVELOPE_DEG[name] for name in JOINTS["so101"]]
+        elif robot_type in SO100:
+            self.kind = "so100"
+            self.envelope = so100_envelope(joint_limits_deg(self.robot, robot_type))
         elif robot_type in AL5D:
             self.kind = "al5d"
             self.envelope = al5d_envelope(joint_limits_deg(self.robot, robot_type))
